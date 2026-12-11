@@ -202,10 +202,10 @@ const cache={};
 function art(w){const k=[w.id,w.shape,w.pat,w.pal,w.h].join('|');if(cache[k])return cache[k];
 const c=PAL[w.pal%PAL.length],H=w.h,W=400,pid='pt'+w.id,gid='bg'+w.id,s=Math.min(1.35,(H-140)/210),tx=(W-240*s)/2,ty=(H-210*s)/2-8;
 return cache[k]=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(w.title)}" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="${gid}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c[0]}"/><stop offset="1" stop-color="${c[1]}"/></linearGradient>${patDef(pid,w.pat,c)}</defs><rect width="${W}" height="${H}" fill="url(#${gid})"/><circle cx="${W*.82}" cy="${H*.16}" r="${W*.22}" fill="#fff" opacity=".28"/><circle cx="${W*.1}" cy="${H*.88}" r="${W*.3}" fill="${c[2]}" opacity=".1"/><ellipse cx="${W/2}" cy="${ty+214*s}" rx="${100*s}" ry="${9*s}" fill="#000" opacity=".16"/><g transform="translate(${tx} ${ty}) scale(${s})"><path d="${SHAPES[w.shape]||SHAPES.tee}" fill="url(#${pid})" fill-rule="evenodd" stroke="${c[3]}" stroke-width="3" stroke-linejoin="round"/></g></svg>`}
-const visual=w=>w.img?`<img src="${w.img}" alt="${esc(w.title)}">`:art(w);
+const visual=w=>w.img?`<img src="${esc(w.img)}" alt="${esc(w.title)}">`:art(w);
 function banner(b,h=240){const c=PAL[b.color%PAL.length],id='bn'+b.id;
 return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 ${h}" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="g${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c[2]}"/><stop offset="1" stop-color="${c[3]}"/></linearGradient>${patDef(id,PATS[(b.color+2)%6],c)}</defs><rect width="1200" height="${h}" fill="url(#g${id})"/><rect width="1200" height="${h}" fill="url(#${id})" opacity=".22"/><circle cx="1050" cy="30" r="170" fill="${c[4]}" opacity=".25"/></svg>`}
-const avatar=(b,cls='')=>`<span class="avatar ${cls}" style="background:${PAL[b.color%PAL.length][2]}">${b.logo?`<img src="${b.logo}" alt="" style="width:100%;height:100%;object-fit:cover">`:esc(b.name[0].toUpperCase())}</span>`;
+const avatar=(b,cls='')=>`<span class="avatar ${cls}" style="background:${PAL[b.color%PAL.length][2]}">${b.logo?`<img src="${esc(b.logo)}" alt="" style="width:100%;height:100%;object-fit:cover">`:esc(b.name[0].toUpperCase())}</span>`;
 
 /* ---------- seed data ---------- */
 const CATS=['Womenswear','Menswear','Streetwear','Unisex','Footwear','Accessories','Textiles','Beauty'];
@@ -215,12 +215,40 @@ SB.forEach(r=>{SEED_B.push({id:r[0],name:r[1],cat:r[2],city:r[3],bio:r[4],color:
 r[8].forEach(w=>{wn++;SEED_W.push({id:'s'+wn,n:wn,brand:r[0],title:w[0],price:w[1],cat:r[2],shape:w[2],pat:w[3],pal:w[4],h:w[5],tag:w[6],kw:w[7],desc:'',img:''})})});
 const SEED_C={};
 
+/* ---------- shared backend (Supabase) ----------
+   Paste your Supabase project URL and anon key below so accounts and posts are shared on every device.
+   Leave both empty to run in demo mode (data stays on this device only). */
+const SUPABASE_URL='https://mfefcelzadacqobtdiwg.supabase.co',SUPABASE_KEY='sb_publishable_xGEJw_QlpI-oNgFi33AG-Q_35zDP35s';
+const REMOTE=!!(SUPABASE_URL&&SUPABASE_KEY);
+let sess=store.get('sess',null);
+const safeUrl=u=>/^(https?:\/\/|data:image\/)/i.test(u||'')?u:'';
+const setSess=r=>{sess={access_token:r.access_token,refresh_token:r.refresh_token,expires_at:Date.now()+(r.expires_in||3600)*1000};store.set('sess',sess)};
+const sb={
+  hdr(extra){const h={apikey:SUPABASE_KEY,'Content-Type':'application/json',};if(sess)h.Authorization='Bearer '+sess.access_token;else if(!SUPABASE_KEY.startsWith('sb_'))h.Authorization='Bearer '+SUPABASE_KEY;return Object.assign(h,extra||{})},
+  async refresh(){if(!sess||!sess.refresh_token)return false;try{const r=await fetch(SUPABASE_URL+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:{apikey:SUPABASE_KEY,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:sess.refresh_token})});if(!r.ok)return false;setSess(await r.json());return true}catch(e){return false}},
+  async fresh(){if(sess&&sess.expires_at&&Date.now()>sess.expires_at-30000){if(!(await this.refresh())){sess=null;store.set('sess',null)}}},
+  async req(method,path,body,extra,auth){if(!auth)await this.fresh();const go=()=>fetch(SUPABASE_URL+path,{method,headers:this.hdr(extra),body:body==null?undefined:JSON.stringify(body)});
+    let r=await go();if(r.status===401&&sess&&!auth&&await this.refresh())r=await go();
+    if(!r.ok){let m='Request failed';try{const j=await r.json();m=j.msg||j.message||j.error_description||j.error||m}catch(e){}const err=new Error(m);err.status=r.status;throw err}
+    const t=await r.text();return t?JSON.parse(t):null},
+  sel(t,q){return this.req('GET','/rest/v1/'+t+'?'+q)},
+  ins(t,row){return this.req('POST','/rest/v1/'+t,row,{Prefer:'return=minimal'})},
+  patch(t,q,row){return this.req('PATCH','/rest/v1/'+t+'?'+q,row,{Prefer:'return=minimal'})},
+  del(t,q){return this.req('DELETE','/rest/v1/'+t+'?'+q,null,{Prefer:'return=minimal'})},
+  signUp(email,password,data){return this.req('POST','/auth/v1/signup',{email,password,data},null,true)},
+  signIn(email,password){return this.req('POST','/auth/v1/token?grant_type=password',{email,password},null,true)}
+};
+async function uploadImg(dataUrl,name){await sb.fresh();if(!sess)throw new Error('Please log in again.');
+  const blob=await (await fetch(dataUrl)).blob(),path=user.id+'/'+name+'-'+Date.now()+'.jpg';
+  const r=await fetch(SUPABASE_URL+'/storage/v1/object/photos/'+path,{method:'POST',headers:{apikey:SUPABASE_KEY,Authorization:'Bearer '+sess.access_token,'Content-Type':'image/jpeg'},body:blob});
+  if(!r.ok)throw new Error('Photo upload failed');return SUPABASE_URL+'/storage/v1/object/public/photos/'+path}
+
 /* ---------- state ---------- */
-let cBrands=store.get('brands',[]),cWorks=store.get('works',[]),boards=store.get('boards',{Saved:[]}),likes=store.get('likes',[]),follows=store.get('follows',[]),comments=store.get('comments',SEED_C),user=store.get('user',null),users=store.get('users',[]);
+let cBrands=REMOTE?[]:store.get('brands',[]),cWorks=REMOTE?[]:store.get('works',[]),boards=store.get('boards',{Saved:[]}),likes=store.get('likes',[]),follows=REMOTE?[]:store.get('follows',[]),comments=REMOTE?{}:store.get('comments',SEED_C),user=store.get('user',null),users=store.get('users',[]),fcount={};
 const allB=()=>[...cBrands,...SEED_B], allW=()=>[...cWorks,...SEED_W];
 const brand=id=>allB().find(b=>b.id===id), work=id=>allW().find(w=>w.id===id);
 const worksOf=id=>allW().filter(w=>w.brand===id);
-const followers=b=>(b.base||0)+(follows.includes(b.id)?1:0);
+const followers=b=>REMOTE?(fcount[b.id]||0):(b.base||0)+(follows.includes(b.id)?1:0);
 const myBrand=()=>user&&user.brandId?brand(user.brandId):null;
 let ui={cat:'All',tab:'all'};
 
@@ -282,8 +310,34 @@ function openAuth(mode='login',type='shopper',after){window._after=after;const r
   openModal(`<h2>${reg?(br?'Create your brand profile':'Join WESTLIFE'):'Welcome back'}</h2><p class="sub">${reg?(br?'Get a profile page and start posting your work.':'Follow brands and save the styles you love.'):'Log in to your account.'}</p>
   <form id="authForm" data-mode="${mode}" novalidate>${reg?`<div class="seg"><label><input type="radio" name="type" value="shopper" ${!br?'checked':''}>I'm a shopper</label><label><input type="radio" name="type" value="brand" ${br?'checked':''}>I'm a brand</label></div><div class="field"><label>Your name</label><input name="name" required></div><div id="brandFields" ${br?'':'hidden'}><div class="field"><label>Brand name</label><input name="bname" maxlength="40"></div><div class="two"><div class="field"><label>Category</label><select name="bcat">${catOpts('')}</select></div><div class="field"><label>City</label><input name="bcity" maxlength="30"></div></div><div class="field"><label>WhatsApp number (optional)</label><input name="bwa" inputmode="tel" placeholder="2348012345678"><small>Customers message you here. Use country code, no +.</small></div></div>`:''}<div class="field"><label>Email</label><input name="email" type="email" required></div><div class="field"><label>Password</label><input name="password" type="password" required placeholder="At least 6 characters"></div><p class="err" id="authErr"></p><button class="btn block">${reg?'Create account':'Log in'}</button></form>
   <p class="switch">${reg?'Already have an account?':'New here?'} <button data-switch="${reg?'login':'register'}">${reg?'Log in':'Sign up'}</button></p>`)}
+async function loadRemote(){
+  const [bs,ws,fs,cs]=await Promise.all([sb.sel('brands','select=*&order=created_at.desc&limit=500'),sb.sel('works','select=*&order=created_at.desc&limit=1000'),sb.sel('follows','select=user_id,brand_id&limit=20000'),sb.sel('comments','select=work_id,author,body&order=created_at.asc&limit=3000')]);
+  cBrands=bs.map(r=>({id:r.id,name:r.name,cat:r.cat||'',city:r.city||'',bio:r.bio||'',color:+r.color||0,wa:r.wa||'',ig:r.ig||'',logo:safeUrl(r.logo),owner:r.owner,base:0}));
+  cWorks=ws.map(r=>({id:r.id,n:Date.parse(r.created_at)||0,brand:r.brand,title:r.title||'',price:+r.price||0,cat:r.cat||'',shape:SHAPES[r.shape]?r.shape:'tee',pat:PATS.includes(r.pat)?r.pat:'stripes',pal:+r.pal||0,h:Math.min(640,Math.max(300,+r.h||460)),tag:r.tag||'',kw:r.kw||'',desc:r.descr||'',img:safeUrl(r.img)}));
+  fcount={};follows=[];fs.forEach(f=>{fcount[f.brand_id]=(fcount[f.brand_id]||0)+1;if(user&&f.user_id===user.id)follows.push(f.brand_id)});
+  comments={};cs.forEach(c=>{(comments[c.work_id]=comments[c.work_id]||[]).push([c.author||'Guest',c.body||''])});
+  if(user){const mb=cBrands.find(b=>b.owner===user.id);user.brandId=mb?mb.id:null;store.set('user',user)}
+}
+async function ensureBrand(meta){const ex=await sb.sel('brands','select=id&owner=eq.'+user.id);if(ex.length||!meta||!meta.brand)return;
+  const p=meta.brand,base=p.name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'brand';
+  for(let i=0;i<6;i++){const id=i?base+'-'+(i+1):base;
+    try{await sb.ins('brands',{id,owner:user.id,name:p.name,cat:p.cat,city:p.city,wa:p.wa||'',color:Math.floor(Math.random()*PAL.length)});return}catch(e){if(e.status!==409)throw e}}
+  throw new Error('That brand name is taken. Try another.')}
+async function remoteAuth(f,mode,email,pw){const er=m=>{$('#authErr').textContent=m;return false},btn=f.querySelector('button.btn');btn.disabled=true;
+  try{let r,meta;
+    if(mode==='register'){const name=f.name.value.trim(),type=f.type.value;if(name.length<2)return er('Please enter your name.');
+      let brandInfo=null;if(type==='brand'){const bn=f.bname.value.trim(),city=f.bcity.value.trim();if(bn.length<2)return er('Enter your brand name.');if(!city)return er('Enter your city.');brandInfo={name:bn,cat:f.bcat.value,city,wa:f.bwa.value.replace(/\D/g,'')}}
+      meta={name,type,brand:brandInfo};r=await sb.signUp(email,pw,meta);
+      if(!r||!r.access_token){openModal('<h2>Check your email</h2><p class="sub">We sent a confirmation link to '+esc(email)+'. Confirm it, then log in to finish setting up.</p><button class="btn block" data-close>OK</button>');return false}}
+    else r=await sb.signIn(email,pw);
+    setSess(r);const u=r.user||{};meta=u.user_metadata||meta||{};
+    user={id:u.id,email:u.email||email,name:meta.name||email.split('@')[0],type:meta.type||'shopper',brandId:null};
+    await ensureBrand(meta);await loadRemote();store.set('user',user);return true}
+  catch(e){return er(e.message||'Something went wrong. Try again.')}
+  finally{btn.disabled=false}}
 async function submitAuth(f){const mode=f.dataset.mode,email=f.email.value.trim().toLowerCase(),pw=f.password.value,er=m=>{$('#authErr').textContent=m};
   if(!/^\S+@\S+\.\S+$/.test(email))return er('Enter a valid email.');if(pw.length<6)return er('Password must be at least 6 characters.');
+  if(REMOTE){const ok=await remoteAuth(f,mode,email,pw);if(!ok)return;renderUser();closeModal();toast('Welcome, '+user.name.split(' ')[0]+'!');const fn0=window._after;window._after=null;if(fn0)fn0();else if(user.brandId&&mode==='register')location.hash='#/brand/'+user.brandId;else rerender();return}
   const h=await hash(pw);
   if(mode==='register'){const name=f.name.value.trim(),type=f.type.value;if(name.length<2)return er('Please enter your name.');if(users.some(u=>u.email===email))return er('That email is already registered.');
     let brandId=null;
@@ -297,16 +351,26 @@ async function submitAuth(f){const mode=f.dataset.mode,email=f.email.value.trim(
 function openPost(){if(!user){toast('Create a brand account to post your work');return openAuth('register','brand',openPost)}
   const b=myBrand();if(!b){toast('Only brand accounts can post. Sign up as a brand.');return openAuth('register','brand')}
   openModal(`<h2>Post your work</h2><p class="sub">Posting as <b>${esc(b.name)}</b></p><form id="postForm" novalidate><label class="upload-box">📷 <b>Tap to upload a photo</b><br><small class="muted">JPG or PNG. We'll make a preview if you skip.</small><input type="file" accept="image/*" id="imgFile" hidden><div id="prev"></div></label><div class="field"><label>Title</label><input name="title" maxlength="60" required></div><div class="two"><div class="field"><label>Category</label><select name="cat">${catOpts(b.cat)}</select></div><div class="field"><label>Price (₦, optional)</label><input name="price" type="number" min="0"></div></div><div class="field"><label>Description</label><textarea name="desc" rows="3" maxlength="300"></textarea></div><div class="field"><label>Tags</label><input name="tags" placeholder="ankara dress wedding" maxlength="80"></div><p class="err" id="pErr"></p><button class="btn block">Publish</button></form>`);window._img=''}
-function openEdit(){const b=myBrand();if(!b)return;openModal(`<h2>Edit brand profile</h2><form id="editForm" novalidate><label class="upload-box">🖼 <b>Brand logo</b><br><small class="muted">Square image works best</small><input type="file" accept="image/*" id="logoFile" hidden><div id="prev">${b.logo?`<img src="${b.logo}" alt="">`:''}</div></label><div class="field"><label>Brand name</label><input name="name" maxlength="40" value="${esc(b.name)}" required></div><div class="two"><div class="field"><label>Category</label><select name="cat">${catOpts(b.cat)}</select></div><div class="field"><label>City</label><input name="city" maxlength="30" value="${esc(b.city)}"></div></div><div class="field"><label>Bio</label><textarea name="bio" rows="3" maxlength="240">${esc(b.bio||'')}</textarea></div><div class="two"><div class="field"><label>WhatsApp</label><input name="wa" inputmode="tel" value="${esc(b.wa||'')}" placeholder="2348012345678"></div><div class="field"><label>Instagram</label><input name="ig" value="${esc(b.ig||'')}" placeholder="username"></div></div><div class="field"><label>Banner colour</label>${colorPick(b.color)}</div><button class="btn block">Save changes</button></form>`);window._logo=b.logo||''}
+function openEdit(){const b=myBrand();if(!b)return;openModal(`<h2>Edit brand profile</h2><form id="editForm" novalidate><label class="upload-box">🖼 <b>Brand logo</b><br><small class="muted">Square image works best</small><input type="file" accept="image/*" id="logoFile" hidden><div id="prev">${b.logo?`<img src="${esc(b.logo)}" alt="">`:''}</div></label><div class="field"><label>Brand name</label><input name="name" maxlength="40" value="${esc(b.name)}" required></div><div class="two"><div class="field"><label>Category</label><select name="cat">${catOpts(b.cat)}</select></div><div class="field"><label>City</label><input name="city" maxlength="30" value="${esc(b.city)}"></div></div><div class="field"><label>Bio</label><textarea name="bio" rows="3" maxlength="240">${esc(b.bio||'')}</textarea></div><div class="two"><div class="field"><label>WhatsApp</label><input name="wa" inputmode="tel" value="${esc(b.wa||'')}" placeholder="2348012345678"></div><div class="field"><label>Instagram</label><input name="ig" value="${esc(b.ig||'')}" placeholder="username"></div></div><div class="field"><label>Banner colour</label>${colorPick(b.color)}</div><button class="btn block">Save changes</button></form>`);window._logo=b.logo||''}
 function compress(file,max=800){return new Promise(res=>{const r=new FileReader();r.onload=()=>{const im=new Image();im.onload=()=>{const k=Math.min(1,max/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=im.width*k;c.height=im.height*k;c.getContext('2d').drawImage(im,0,0,c.width,c.height);res(c.toDataURL('image/jpeg',.78))};im.onerror=()=>res('');im.src=r.result};r.onerror=()=>res('');r.readAsDataURL(file)})}
-function publish(f){const title=f.title.value.trim(),price=+f.price.value||0;if(title.length<3)return($('#pErr').textContent='Please add a title.');
-  const b=myBrand(),n=Date.now(),w={id:'w'+n,n:1000+cWorks.length+SEED_W.length,brand:b.id,title,price,cat:f.cat.value,shape:{Footwear:'sneaker',Accessories:'bag',Beauty:'bottle',Textiles:'frame'}[f.cat.value]||['tee','dress','pants'][n%3],pat:PATS[n%6],pal:b.color,h:420+(n%4)*40,tag:'New',kw:f.tags.value.trim().toLowerCase().replace(/[^a-z0-9 ]/g,''),desc:f.desc.value.trim(),img:window._img||''};
-  cWorks.unshift(w);if(!store.set('works',cWorks)){w.img='';store.set('works',cWorks);toast('Photo too large to store, saved without it')}
+async function publish(f){const title=f.title.value.trim(),price=+f.price.value||0;if(title.length<3)return($('#pErr').textContent='Please add a title.');
+  const b=myBrand(),n=Date.now(),cat=f.cat.value,btn=f.querySelector('button.btn');
+  const w={id:'w'+n,n,brand:b.id,title,price,cat,shape:{Footwear:'sneaker',Accessories:'bag',Beauty:'bottle',Textiles:'frame'}[cat]||['tee','dress','pants'][n%3],pat:PATS[n%6],pal:b.color,h:420+(n%4)*40,tag:'New',kw:f.tags.value.trim().toLowerCase().replace(/[^a-z0-9 ]/g,''),desc:f.desc.value.trim(),img:window._img||''};
+  if(REMOTE){btn.disabled=true;btn.textContent='Posting…';
+    try{if(w.img)w.img=await uploadImg(w.img,'w'+n);await sb.ins('works',{id:w.id,brand:b.id,owner:user.id,title:w.title,price:w.price,cat:w.cat,descr:w.desc,kw:w.kw,img:w.img,shape:w.shape,pat:w.pat,pal:w.pal,h:w.h,tag:w.tag});cWorks.unshift(w)}
+    catch(err){btn.disabled=false;btn.textContent='Publish';$('#pErr').textContent='Could not post: '+(err.message||'try again');return}}
+  else{cWorks.unshift(w);if(!store.set('works',cWorks)){w.img='';store.set('works',cWorks);toast('Photo too large to store, saved without it')}}
   closeModal();location.hash='#/brand/'+b.id;rerender();toast('Your work is live!')}
 
 /* ---------- actions ---------- */
 function renderUser(){const s=$('#authSlot');s.innerHTML=user?`<div class="user-chip">${myBrand()?`<a href="#/brand/${esc(user.brandId)}" style="display:flex;align-items:center;gap:8px">${avatar(myBrand())}<span>${esc(myBrand().name)}</span></a>`:`<span class="avatar">${esc(user.name[0].toUpperCase())}</span><span>${esc(user.name.split(' ')[0])}</span>`}<button class="link-btn" id="logoutBtn">Log out</button></div>`:'<button class="btn small dark" id="loginBtn">Log in</button>'}
-function toggleFollow(id){follows=follows.includes(id)?follows.filter(x=>x!==id):[...follows,id];store.set('follows',follows);toast(follows.includes(id)?'Following '+brand(id).name:'Unfollowed')}
+async function toggleFollow(id){
+  if(REMOTE){if(!user){toast('Log in to follow brands');openAuth('login');return false}
+    const on=follows.includes(id);
+    try{if(on)await sb.del('follows','user_id=eq.'+user.id+'&brand_id=eq.'+encodeURIComponent(id));else await sb.ins('follows',{user_id:user.id,brand_id:id});
+      follows=on?follows.filter(x=>x!==id):[...follows,id];fcount[id]=Math.max(0,(fcount[id]||0)+(on?-1:1));toast(on?'Unfollowed':'Following '+brand(id).name)}
+    catch(e){toast('Could not update. Try again.')}return true}
+  follows=follows.includes(id)?follows.filter(x=>x!==id):[...follows,id];store.set('follows',follows);toast(follows.includes(id)?'Following '+brand(id).name:'Unfollowed');return true}
 function toggleLike(id){likes=likes.includes(id)?likes.filter(x=>x!==id):[...likes,id];store.set('likes',likes)}
 const startJoin=()=>openAuth('register','brand'), startPost=()=>openPost();
 
@@ -314,14 +378,14 @@ document.addEventListener('click',async e=>{const t=e.target;
   if(t.closest('[data-close]')||t===$('#modal')){closeModal();return}
   const act=t.closest('[data-act]');
   if(act){const a=act.dataset.act,host=act.closest('.pin')||act.closest('.detail-info'),id=host&&host.dataset.id;
-    if(a==='follow'){e.preventDefault();e.stopPropagation();toggleFollow(act.dataset.b);const modalOpen=!$('#modal').hidden,wid=modalOpen&&$('.detail-info')?$('.detail-info').dataset.id:null;rerender();if(wid)openWork(wid);return}
+    if(a==='follow'){e.preventDefault();e.stopPropagation();const ok=await toggleFollow(act.dataset.b);if(ok===false)return;const modalOpen=!$('#modal').hidden,wid=modalOpen&&$('.detail-info')?$('.detail-info').dataset.id:null;rerender();if(wid)openWork(wid);return}
     if(a==='open'){openWork(id);return}
     if(a==='like'){toggleLike(id);const on=likes.includes(id);act.classList.toggle('on',on);act.textContent=on?'♥':'♡';return}
     if(a==='save'){openSave(id);return}
     if(a==='join'){startJoin();return}
     if(a==='post'){startPost();return}
     if(a==='editBrand'){openEdit();return}
-    if(a==='delWork'){if(!confirm('Delete this post?'))return;cWorks=cWorks.filter(w=>w.id!==id);store.set('works',cWorks);closeModal();rerender();toast('Post deleted');return}}
+    if(a==='delWork'){if(!confirm('Delete this post?'))return;if(REMOTE){try{await sb.del('works','id=eq.'+encodeURIComponent(id))}catch(err){toast('Could not delete. Try again.');return}}cWorks=cWorks.filter(w=>w.id!==id);if(!REMOTE)store.set('works',cWorks);closeModal();rerender();toast('Post deleted');return}}
   const cat=t.closest('[data-cat]');const tab=t.closest('[data-tab]');
   if(cat||tab){if(cat)ui.cat=cat.dataset.cat;if(tab)ui.tab=tab.dataset.tab;if(location.hash&&location.hash!=='#/'){location.hash='#/'}else rerender();return}
   const bc=t.closest('.bcard');if(bc&&!t.closest('button')){location.hash='#/brand/'+bc.dataset.brand;return}
@@ -334,7 +398,7 @@ document.addEventListener('click',async e=>{const t=e.target;
   const mini=t.closest('.mini[data-pid]');if(mini){openWork(mini.dataset.pid);return}
   const idEl=t.closest('button[id], a[id]'),tid=idEl?idEl.id:'';
   if(tid==='loginBtn')return openAuth('login');
-  if(tid==='logoutBtn'){user=null;store.set('user',null);renderUser();toast('Logged out');if(location.hash.startsWith('#/brand'))rerender();return}
+  if(tid==='logoutBtn'){user=null;sess=null;store.set('user',null);store.set('sess',null);if(REMOTE)follows=[];renderUser();toast('Logged out');if(location.hash.startsWith('#/brand'))rerender();return}
   if(tid==='postBtn'||tid==='fPost'){startPost();return}
   if(tid==='fJoin'){startJoin();return}
   if(tid==='newBoardBtn'){const n=(prompt('Board name?')||'').trim().slice(0,30);if(n&&!boards[n]){boards[n]=[];store.set('boards',boards);rerender()}return}
@@ -344,8 +408,10 @@ document.addEventListener('submit',async e=>{const f=e.target;e.preventDefault()
   if(f.id==='searchForm'){const q=$('#searchInput').value.trim();location.hash=q?'#/search/'+encodeURIComponent(q):'#/';return}
   if(f.id==='authForm')return submitAuth(f);
   if(f.id==='postForm')return publish(f);
-  if(f.id==='editForm'){const b=myBrand(),name=f.name.value.trim();if(name.length<2)return;Object.assign(b,{name,cat:f.cat.value,city:f.city.value.trim(),bio:f.bio.value.trim(),wa:f.wa.value.replace(/\D/g,''),ig:f.ig.value.replace(/[^\w.]/g,''),color:+f.color.value,logo:window._logo||''});store.set('brands',cBrands);closeModal();rerender();renderUser();toast('Profile updated');return}
-  if(f.id==='commentForm'){const inp=f.querySelector('input'),id=$('.detail-info').dataset.id,tx=inp.value.trim();if(!tx)return;(comments[id]=comments[id]||[]).push([user?user.name.split(' ')[0]:'Guest',tx]);store.set('comments',comments);openWork(id);return}
+  if(f.id==='editForm'){const b=myBrand(),name=f.name.value.trim();if(name.length<2)return;const patch={name,cat:f.cat.value,city:f.city.value.trim(),bio:f.bio.value.trim(),wa:f.wa.value.replace(/\D/g,''),ig:f.ig.value.replace(/[^\w.]/g,''),color:+f.color.value,logo:window._logo||''};
+    if(REMOTE){const btn=f.querySelector('button.btn');btn.disabled=true;try{if(patch.logo.startsWith('data:'))patch.logo=await uploadImg(patch.logo,'logo');await sb.patch('brands','id=eq.'+encodeURIComponent(b.id),patch)}catch(err){btn.disabled=false;toast('Could not save: '+(err.message||'try again'));return}}
+    Object.assign(b,patch);if(!REMOTE)store.set('brands',cBrands);closeModal();rerender();renderUser();toast('Profile updated');return}
+  if(f.id==='commentForm'){const inp=f.querySelector('input'),id=$('.detail-info').dataset.id,tx=inp.value.trim();if(!tx)return;if(REMOTE){if(!user){toast('Log in to comment');openAuth('login');return}try{await sb.ins('comments',{work_id:id,user_id:user.id,author:user.name.split(' ')[0],body:tx})}catch(err){toast('Could not post comment');return}}(comments[id]=comments[id]||[]).push([user?user.name.split(' ')[0]:'Guest',tx]);if(!REMOTE)store.set('comments',comments);openWork(id);return}
   if(f.id==='newBoardForm'){const n=f.querySelector('input').value.trim().slice(0,30),id=$('#modalBox').dataset.pid;if(!n)return;if(!boards[n])boards[n]=[];if(!boards[n].includes(id))boards[n].push(id);store.set('boards',boards);toast('Saved to '+n);openSave(id)}
 });
 document.addEventListener('change',async e=>{const t=e.target;
@@ -355,7 +421,16 @@ document.addEventListener('change',async e=>{const t=e.target;
 });
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal();if(e.key==='Enter'&&e.target.classList&&e.target.classList.contains('pin-img'))e.target.click()});
 window.addEventListener('hashchange',route);
-$('#yr').textContent=new Date().getFullYear();renderUser();route();
+$('#yr').textContent=new Date().getFullYear();
+async function boot(){renderUser();
+  if(!REMOTE){route();return}
+  if(user&&(!user.id||!sess)){user=null;store.set('user',null)}
+  app.innerHTML='<div class="empty"><h3>Loading…</h3></div>';
+  try{await sb.fresh();if(user&&!sess){user=null;store.set('user',null)}renderUser();await loadRemote()}
+  catch(e){toast('Could not reach the server. Check your connection.')}
+  renderUser();route();
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('#modal').hidden)loadRemote().then(rerender).catch(()=>{})})}
+boot();
 })();
 </script>
 </body>
